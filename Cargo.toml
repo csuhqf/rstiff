@@ -9,6 +9,6 @@ keywords = ["gdal", "geotiff", "gis", "raster"]
 
 [dependencies]
 # GDAL 0.18.0
-gdal = { git = "https://github.com/georust/gdal", branch = "master", features = ["bindgen"] }
+gdal = { version = "0.18.0", branch = "master", features = ["bindgen"] }
 ndarray = "0.17.1"
 thiserror = "2.0.17"
