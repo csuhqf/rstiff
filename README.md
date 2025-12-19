@@ -30,13 +30,29 @@ sudo apt-get install libgdal-dev
 
 ## Installation
 
+### From crates.io
+
+[![Crates.io](https://img.shields.io/crates/v/rstiff.svg)](https://crates.io/crates/rstiff)
+[![Downloads](https://img.shields.io/crates/d/rstiff.svg)](https://crates.io/crates/rstiff)
+
 Add this to your `Cargo.toml`:
 
 ```toml
 [dependencies]
+rstiff = "0.1.0"
+```
+
+Or install via cargo:
+
+```bash
+cargo add rstiff
+```
+
+### From GitHub
+
+```toml
+[dependencies]
 rstiff = { git = "https://github.com/csuhqf/rstiff" }
-# Or for local development:
-# rstiff = { path = "." }
 ```
 
 ## Usage
@@ -112,6 +128,16 @@ cargo run --example reproject
 cargo run --example vector_crop
 ```
 
+## Acknowledgments
+
+This library builds upon the excellent work of the following projects:
+
+- **[GDAL](https://github.com/georust/gdal)** - Rust bindings for the GDAL library, enabling powerful geospatial data I/O and transformations.
+- **[ndarray](https://github.com/rust-ndarray/ndarray)** - N-dimensional arrays for Rust, providing the foundation for efficient scientific computing.
+- **[thiserror](https://github.com/dtolnay/thiserror)** - Ergonomic error handling for Rust libraries.
+
+Thanks to all the authors and contributors of these projects for their invaluable work!
+
 ## License
 
-MIT
+This project is licensed under the [MIT License](https://github.com/csuhqf/rstiff/blob/master/LICENSE) - see the LICENSE file for details.
