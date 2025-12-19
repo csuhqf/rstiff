@@ -1,0 +1,15 @@
+[package]
+name = "rstiff"                                                                                 # User requested name
+description = "A Rust library for high-precision, type-preserving GeoTiff I/O powered by GDAL."
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+repository = "https://github.com/csuhqf/rstiff"
+keywords = ["gdal", "geotiff", "gis", "raster"]
+
+[dependencies]
+gdal = { git = "https://github.com/georust/gdal", branch = "master", features = [
+    "bindgen",
+] }
+ndarray = "0.17.1"
+thiserror = "2.0.17"
