@@ -1,14 +1,32 @@
-# GeoTiff Library
+# rstiff
 
-A simple Rust library for reading, processing, and writing GeoTiff files, powered by GDAL.
+A high-precision, type-preserving Rust library for GeoTiff I/O and processing, powered by GDAL.
 
 ## Features
 
-- **Read**: Load GeoTiff files into `ndarray::Array3<f64>`.
-- **Process**: Perform calculations in high-precision `f64`.
-- **Write**: Save data back to GeoTiff, automatically restoring the **original data type** (e.g., `Byte`, `UInt16`) while handling `NoData` transparency correctly.
-- **Reproject**: Coordinate transformation support.
-- **Crop**: Crop by pixels or vector capabilities logic.
+- **High Precision**: Loads data into `ndarray::Array3<f64>` for accurate scientific computing.
+- **Type-Preserving I/O**: Automatically restores the original data type (e.g., `Byte`, `UInt16`, `Float32`) when writing, ensuring output compatibility.
+- **Smart NoData Handling**: 
+    - Correctly identifies and handles `NoData` values.
+    - Preserves transparency in output files.
+    - Handles `NaN` values for floating-point data.
+- **Reprojection**: robust coordinate transformation with automatic calculation of new bounds and pixel resolution.
+- **Vector Cropping**: Crop rasters using vector files (Shapefile, KML, GeoJSON, etc.) with optional masking to zero-out pixels outside the polygons.
+- **Efficient**: Uses optimized GDAL drivers with LZW compression and predictor settings.
+
+## Prerequisites
+
+`rstiff` relies on **GDAL** bindings. You must have GDAL installed on your system.
+
+### macOS (Homebrew)
+```bash
+brew install gdal
+```
+
+### Ubuntu/Debian
+```bash
+sudo apt-get install libgdal-dev
+```
 
 ## Installation
 
@@ -16,43 +34,84 @@ Add this to your `Cargo.toml`:
 
 ```toml
 [dependencies]
-geotiff = { path = "." } # For local usage
+rstiff = { git = "https://github.com/csuhqf/rstiff" }
+# Or for local development:
+# rstiff = { path = "." }
 ```
 
 ## Usage
 
+### 1. Basic Read and Write
+
 ```rust
-use geotiff::GeoTiff;
+use rstiff::GeoTiff;
+use std::path::Path;
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    // 1. Read
+    // Read a GeoTiff file
     let tif = GeoTiff::read("input.tif")?;
 
-    // 2. Reproject to UTM (EPSG:32604)
-    let reprojected = tif.reproject(32604)?;
+    println!("Dimensions: {:?}", tif.data.dim());
+    println!("Projection: {}", tif.projection);
 
-    // 3. Write
-    // If input was Byte type, output will also be Byte type.
-    // Invalid areas (NoData) will be transparent.
-    reprojected.write("output.tif")?;
-    
+    // ... modify tif.data if needed ...
+
+    // Write back to disk
+    // Input data type is preserved (e.g. if input was u8, output is u8)
+    tif.write("output.tif")?;
+
     Ok(())
 }
 ```
 
-## Running Examples
+### 2. Reprojection
+
+Reproject a raster to a different EPSG code (e.g., to UTM). The library automatically calculates the new dimensions and geotransform.
+
+```rust
+fn reproject_example() -> Result<(), Box<dyn std::error::Error>> {
+    let tif = GeoTiff::read("wgs84_data.tif")?;
+
+    // Reproject to UTM Zone 50N (EPSG:32650)
+    let reprojected = tif.reproject(32650)?;
+
+    reprojected.write("utm_data.tif")?;
+    Ok(())
+}
+```
+
+### 3. Vector Cropping & Masking
+
+Crop a raster using a vector file's extent. Optionally "mask" (set to NoData) the pixels outside the vector polygons.
+
+```rust
+fn crop_example() -> Result<(), Box<dyn std::error::Error>> {
+    let tif = GeoTiff::read("large_scene.tif")?;
+    
+    // Crop by vector extent and apply mask (true)
+    // Pixels outside the vector geometry will be set to NoData
+    let cropped = tif.crop_by_vector("roi.kml", true)?;
+
+    cropped.write("clipped.tif")?;
+    Ok(())
+}
+```
+
+## Examples
+
+To run the provided examples:
 
 ```bash
-# Example 1: Reprojection
+# Basic I/O
+cargo run --example basic_io
+
+# Reprojection
 cargo run --example reproject
 
-# Example 2: Vector Cropping (KML/SHP)
-# Make sure you have ./data/Hawaiin.tif and ./data/hilo.kml
+# Vector Cropping
 cargo run --example vector_crop
-
-# Example 3: Simple Cropping (Row/Col)
-cargo run --example simple_crop
-
-# Example 4: Basic Read/Write
-cargo run --example basic_io
 ```
+
+## License
+
+MIT
