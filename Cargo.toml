@@ -8,7 +8,7 @@ repository = "https://github.com/csuhqf/rstiff"
 keywords = ["gdal", "geotiff", "gis", "raster"]
 
 [dependencies]
-# GDAL 0.18.0
-gdal = { version = "0.18.0", features = ["bindgen"] }
+# GDAL 0.19.0
+gdal = { version = "0.19.0", features = ["bindgen"] }
 ndarray = "0.17.1"
 thiserror = "2.0.17"
