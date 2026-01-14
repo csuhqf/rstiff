@@ -1,14 +1,29 @@
 [package]
 name = "rstiff"
-version = "0.1.0"
+version = "0.2.0"
 description = "A Rust library for high-precision, type-preserving GeoTiff I/O powered by GDAL."
-edition = "2024"
+edition = "2021"
 license = "MIT"
 repository = "https://github.com/csuhqf/rstiff"
-keywords = ["gdal", "geotiff", "gis", "raster"]
+documentation = "https://docs.rs/rstiff"
+readme = "README.md"
+keywords = ["gdal", "geotiff", "gis", "raster", "remote-sensing"]
+categories = ["science::geo", "multimedia::images"]
 
 [dependencies]
-# GDAL 0.18.0
 gdal = "0.19.0"
 ndarray = "0.17.1"
 thiserror = "2.0.17"
+
+# 在 README 中说明如何本地生成文档
+# cargo doc --open
+
+[package.metadata.docs.rs]
+# 在 docs.rs 上构建文档时安装 GDAL
+all-features = true
+# docs.rs 使用 Debian 系统，需要安装 libgdal-dev
+rustc-args = ["--cfg", "docsrs"]
+
+# 如果 docs.rs 构建失败，可以尝试以下配置：
+# 1. 确保 README.md 中有离线文档说明
+# 2. 可以在 lib.rs 中使用 #![cfg_attr(docsrs, feature(doc_cfg))] 进行条件编译
