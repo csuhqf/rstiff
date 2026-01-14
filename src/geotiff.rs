@@ -16,16 +16,199 @@ use ndarray::s;
 use ndarray::{Array3, Axis};
 use std::path::Path;
 
+/// 栅格文件元数据（不加载像素数据）
+///
+/// 用于快速获取文件信息，计算窗口坐标等
+#[derive(Debug, Clone)]
+pub struct RasterInfo {
+    pub width: usize,
+    pub height: usize,
+    pub bands: usize,
+    pub geo_transform: [f64; 6],
+    pub projection: String,
+    pub nodata: Option<f64>,
+    pub original_type: GdalDataType,
+}
+
+impl RasterInfo {
+    /// 从文件读取元数据（不加载像素数据）
+    pub fn from_file<P: AsRef<Path>>(path: P) -> Result<Self, TiffError> {
+        let path_str = path.as_ref().to_string_lossy().to_string();
+        let dataset = Dataset::open(&path)?;
+
+        let geo_transform = dataset.geo_transform()?;
+        let projection = dataset.projection();
+        let (width, height) = dataset.raster_size();
+        let bands = dataset.raster_count();
+
+        if bands < 1 {
+            return Err(TiffError::BandMissing(path_str, 1));
+        }
+
+        let first_band = dataset.rasterband(1)?;
+        let nodata = first_band.no_data_value();
+        let original_type = first_band.band_type();
+
+        Ok(Self {
+            width,
+            height,
+            bands,
+            geo_transform,
+            projection,
+            nodata,
+            original_type,
+        })
+    }
+
+    /// 获取栅格的地理边界
+    ///
+    /// # 返回
+    /// (min_x, min_y, max_x, max_y)
+    pub fn bounds(&self) -> (f64, f64, f64, f64) {
+        let gt = self.geo_transform;
+        let w = self.width as f64;
+        let h = self.height as f64;
+
+        // 四个角点
+        let x0 = gt[0];
+        let y0 = gt[3];
+        let x1 = gt[0] + w * gt[1] + h * gt[2];
+        let y1 = gt[3] + w * gt[4] + h * gt[5];
+
+        let min_x = x0.min(x1);
+        let max_x = x0.max(x1);
+        let min_y = y0.min(y1);
+        let max_y = y0.max(y1);
+
+        (min_x, min_y, max_x, max_y)
+    }
+
+    /// 获取像素分辨率
+    ///
+    /// # 返回
+    /// (pixel_width, pixel_height) - 注意 height 通常为负值的绝对值
+    pub fn res(&self) -> (f64, f64) {
+        (self.geo_transform[1].abs(), self.geo_transform[5].abs())
+    }
+
+    /// 像素坐标转地理坐标
+    ///
+    /// # 参数
+    /// - `col`: 列号（X 方向）
+    /// - `row`: 行号（Y 方向）
+    ///
+    /// # 返回
+    /// (x, y) 地理坐标
+    pub fn pixel_to_geo(&self, col: usize, row: usize) -> (f64, f64) {
+        let gt = self.geo_transform;
+        let x = gt[0] + (col as f64) * gt[1] + (row as f64) * gt[2];
+        let y = gt[3] + (col as f64) * gt[4] + (row as f64) * gt[5];
+        (x, y)
+    }
+
+    /// 地理坐标转像素坐标
+    ///
+    /// # 参数
+    /// - `x`: 地理 X 坐标
+    /// - `y`: 地理 Y 坐标
+    ///
+    /// # 返回
+    /// (col, row) 像素坐标
+    pub fn geo_to_pixel(&self, x: f64, y: f64) -> (isize, isize) {
+        let gt = self.geo_transform;
+
+        // 解方程组：
+        // x = gt[0] + col * gt[1] + row * gt[2]
+        // y = gt[3] + col * gt[4] + row * gt[5]
+        //
+        // 对于无旋转情况 (gt[2] = gt[4] = 0):
+        // col = (x - gt[0]) / gt[1]
+        // row = (y - gt[3]) / gt[5]
+
+        let det = gt[1] * gt[5] - gt[2] * gt[4];
+        if det.abs() < 1e-10 {
+            // 无旋转的简化情况
+            let col = ((x - gt[0]) / gt[1]).floor() as isize;
+            let row = ((y - gt[3]) / gt[5]).floor() as isize;
+            (col, row)
+        } else {
+            // 有旋转的一般情况
+            let dx = x - gt[0];
+            let dy = y - gt[3];
+            let col = ((gt[5] * dx - gt[2] * dy) / det).floor() as isize;
+            let row = ((-gt[4] * dx + gt[1] * dy) / det).floor() as isize;
+            (col, row)
+        }
+    }
+
+    /// 将地理边界转换为像素窗口
+    ///
+    /// # 参数
+    /// - `bounds`: (min_x, min_y, max_x, max_y)
+    ///
+    /// # 返回
+    /// (x_off, y_off, width, height)
+    pub fn bounds_to_window(
+        &self,
+        bounds: (f64, f64, f64, f64),
+    ) -> Result<(usize, usize, usize, usize), TiffError> {
+        let (min_x, min_y, max_x, max_y) = bounds;
+
+        // 转换四个角点
+        let (col1, row1) = self.geo_to_pixel(min_x, max_y); // 左上
+        let (col2, row2) = self.geo_to_pixel(max_x, min_y); // 右下
+
+        // 整理坐标
+        use std::cmp::{max, min};
+        let x_start = min(col1, col2);
+        let y_start = min(row1, row2);
+        let x_end = max(col1, col2);
+        let y_end = max(row1, row2);
+
+        // 裁剪到图像范围
+        let x_off = x_start.max(0).min(self.width as isize) as usize;
+        let y_off = y_start.max(0).min(self.height as isize) as usize;
+        let x_end_clamped = x_end.max(0).min(self.width as isize) as usize;
+        let y_end_clamped = y_end.max(0).min(self.height as isize) as usize;
+
+        let width = x_end_clamped.saturating_sub(x_off);
+        let height = y_end_clamped.saturating_sub(y_off);
+
+        if width == 0 || height == 0 {
+            return Err(TiffError::InvalidCropBounds(format!(
+                "地理范围与栅格不重叠: bounds=({}, {}, {}, {}), 像素范围: x[{}~{}], y[{}~{}]",
+                min_x, min_y, max_x, max_y, x_start, x_end, y_start, y_end
+            )));
+        }
+
+        Ok((x_off, y_off, width, height))
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct GeoTiff {
-    pub data: Array3<f64>,       //像素矩阵(Bands * Height * Width)
-    pub geo_transform: [f64; 6], //地理变换六参数
-    pub projection: String,      //投影信息(WKT)
-    pub nodata: Option<f64>,     //无效值标记
+    pub data: Array3<f64>,           //像素矩阵(Bands * Height * Width)
+    pub geo_transform: [f64; 6],     //地理变换六参数
+    pub projection: String,          //投影信息(WKT)
+    pub nodata: Option<f64>,         //无效值标记
     pub original_type: GdalDataType, //原始数据类型
 }
 
 impl GeoTiff {
+    /// 快速获取文件元数据（不加载像素数据）
+    ///
+    /// 这是 `RasterInfo::from_file()` 的便捷别名。
+    ///
+    /// # 示例
+    /// ```ignore
+    /// let info = GeoTiff::info("large.tif")?;
+    /// println!("尺寸: {}x{}", info.width, info.height);
+    /// println!("边界: {:?}", info.bounds());
+    /// ```
+    pub fn info<P: AsRef<Path>>(path: P) -> Result<RasterInfo, TiffError> {
+        RasterInfo::from_file(path)
+    }
+
     pub fn read<P: AsRef<Path>>(path: P) -> Result<Self, TiffError> {
         let path_str = path.as_ref().to_string_lossy().to_string(); //用来打印日志
 
@@ -78,6 +261,238 @@ impl GeoTiff {
             nodata,
             original_type,
         })
+    }
+
+    /// 窗口化读取：只读取指定像素范围的数据（节省内存）
+    ///
+    /// # 参数
+    /// - `path`: GeoTiff 文件路径
+    /// - `x_off`: 起始列（像素坐标）
+    /// - `y_off`: 起始行（像素坐标）
+    /// - `width`: 读取宽度（像素）
+    /// - `height`: 读取高度（像素）
+    ///
+    /// # 示例
+    /// ```ignore
+    /// // 只读取左上角 256x256 的区域
+    /// let tile = GeoTiff::read_window("large.tif", 0, 0, 256, 256)?;
+    /// ```
+    pub fn read_window<P: AsRef<Path>>(
+        path: P,
+        x_off: usize,
+        y_off: usize,
+        width: usize,
+        height: usize,
+    ) -> Result<Self, TiffError> {
+        let path_str = path.as_ref().to_string_lossy().to_string();
+
+        // 打开文件
+        let dataset = Dataset::open(&path)?;
+
+        // 获取关键元数据
+        let geo_transform = dataset.geo_transform()?;
+        let projection = dataset.projection();
+
+        // 获取波段信息
+        let raster_count = dataset.raster_count();
+        if raster_count < 1 {
+            return Err(TiffError::BandMissing(path_str.clone(), 1));
+        }
+        let (raster_width, raster_height) = dataset.raster_size();
+
+        // 检查窗口是否超出范围
+        if x_off + width > raster_width || y_off + height > raster_height {
+            return Err(TiffError::InvalidCropBounds(format!(
+                "窗口超出栅格范围: 窗口({}, {}, {}, {}), 栅格尺寸({}, {})",
+                x_off, y_off, width, height, raster_width, raster_height
+            )));
+        }
+
+        // 以第一景数据参数作为全局数据参数
+        let first_band = dataset.rasterband(1)?;
+        let mut nodata = first_band.no_data_value();
+        let original_type = first_band.band_type();
+
+        if nodata.is_none() {
+            nodata = Some(f64::NAN);
+        }
+
+        let mut flat_data: Vec<f64> = Vec::with_capacity(raster_count * height * width);
+
+        for i in 1..=raster_count {
+            let band = dataset.rasterband(i)?;
+
+            // 关键：指定起始位置和读取尺寸
+            let buffer = band.read_as::<f64>(
+                (x_off as isize, y_off as isize), // 起点
+                (width, height),                  // 读取尺寸
+                (width, height),                  // 输出尺寸
+                None,                             // 重采样方式
+            )?;
+
+            flat_data.extend_from_slice(buffer.data());
+        }
+
+        let data = Array3::from_shape_vec((raster_count, height, width), flat_data)?;
+
+        // 更新地理变换参数（左上角坐标偏移）
+        let new_geo_transform = [
+            geo_transform[0]
+                + (x_off as f64) * geo_transform[1]
+                + (y_off as f64) * geo_transform[2],
+            geo_transform[1],
+            geo_transform[2],
+            geo_transform[3]
+                + (x_off as f64) * geo_transform[4]
+                + (y_off as f64) * geo_transform[5],
+            geo_transform[4],
+            geo_transform[5],
+        ];
+
+        Ok(Self {
+            data,
+            geo_transform: new_geo_transform,
+            projection,
+            nodata,
+            original_type,
+        })
+    }
+
+    /// 根据地理坐标范围读取数据
+    ///
+    /// # 参数
+    /// - `path`: GeoTiff 文件路径
+    /// - `bounds`: 地理坐标范围 (min_x, min_y, max_x, max_y)
+    ///
+    /// # 示例
+    /// ```ignore
+    /// // 读取指定经纬度范围的数据
+    /// let roi = GeoTiff::read_bounds("large.tif", (116.0, 39.0, 117.0, 40.0))?;
+    /// ```
+    pub fn read_bounds<P: AsRef<Path>>(
+        path: P,
+        bounds: (f64, f64, f64, f64), // (min_x, min_y, max_x, max_y)
+    ) -> Result<Self, TiffError> {
+        // 先获取文件的元数据
+        let info = RasterInfo::from_file(&path)?;
+
+        // 计算像素窗口
+        let (x_off, y_off, width, height) = info.bounds_to_window(bounds)?;
+
+        // 使用窗口读取
+        Self::read_window(path, x_off, y_off, width, height)
+    }
+
+    /// 根据矢量文件范围读取数据（不加载整个栅格）
+    ///
+    /// # 参数
+    /// - `raster_path`: GeoTiff 文件路径
+    /// - `vector_path`: 矢量文件路径（KML、Shapefile、GeoJSON 等）
+    /// - `apply_mask`: 是否将多边形外的像素设为 NoData
+    ///
+    /// # 示例
+    /// ```ignore
+    /// // 只读取 KML 范围内的数据
+    /// let roi = GeoTiff::read_by_vector("large.tif", "area.kml", true)?;
+    /// ```
+    pub fn read_by_vector<P: AsRef<Path>, Q: AsRef<Path>>(
+        raster_path: P,
+        vector_path: Q,
+        apply_mask: bool,
+    ) -> Result<Self, TiffError> {
+        let vector_path_str = vector_path.as_ref().to_string_lossy().to_string();
+
+        // 1. 读取矢量文件获取范围
+        let vector_ds = Dataset::open(&vector_path)?;
+        let mut layer = vector_ds.layer(0)?;
+        let extent = layer.get_extent()?;
+
+        // 2. 获取栅格元数据
+        let info = RasterInfo::from_file(&raster_path)?;
+
+        // 3. 检查投影一致性
+        if let Some(vector_srs) = layer.spatial_ref() {
+            if let Ok(vector_wkt) = vector_srs.to_wkt() {
+                if !info.projection.is_empty()
+                    && !vector_wkt.is_empty()
+                    && info.projection != vector_wkt
+                {
+                    eprintln!("警告: 矢量投影与栅格投影可能不一致！建议先进行重投影。");
+                }
+            }
+        }
+
+        // 4. 计算像素窗口
+        let bounds = (extent.MinX, extent.MinY, extent.MaxX, extent.MaxY);
+        let (x_off, y_off, width, height) = info.bounds_to_window(bounds)?;
+
+        println!(
+            "矢量窗口读取: Path={}, x={}, y={}, w={}, h={}",
+            vector_path_str, x_off, y_off, width, height
+        );
+
+        // 5. 窗口化读取栅格数据
+        let mut result = Self::read_window(&raster_path, x_off, y_off, width, height)?;
+
+        // 6. 如果需要掩膜
+        if apply_mask {
+            let no_data_val = result.nodata.unwrap_or(-9999.0);
+            result.nodata = Some(no_data_val);
+
+            // 创建内存数据集用于生成 Mask
+            let driver = DriverManager::get_driver_by_name("MEM")?;
+            let mut mask_ds = driver.create_with_band_type::<u8, _>("", width, height, 1)?;
+
+            mask_ds.set_geo_transform(&result.geo_transform)?;
+            mask_ds.set_projection(&result.projection)?;
+
+            let options = RasterizeOptions {
+                all_touched: true,
+                merge_algorithm: gdal::raster::MergeAlgorithm::Replace,
+                ..Default::default()
+            };
+
+            // 收集几何体
+            let geometries: Vec<Geometry> = layer
+                .features()
+                .filter_map(|f| f.geometry().cloned())
+                .collect();
+
+            if geometries.is_empty() {
+                return Err(TiffError::Gdal(gdal::errors::GdalError::NullPointer {
+                    method_name: "rasterize",
+                    msg: "矢量文件中没有有效的几何体".into(),
+                }));
+            }
+
+            // 执行栅格化
+            rasterize(&mut mask_ds, &[1], &geometries, &[1.0], Some(options))?;
+
+            // 读取 Mask 数据
+            let mask_band = mask_ds.rasterband(1)?;
+            let mask_data =
+                mask_band.read_as::<u8>((0, 0), (width, height), (width, height), None)?;
+            let mask_slice = mask_data.data();
+
+            // 应用掩膜
+            for mut band_view in result.data.outer_iter_mut() {
+                if let Some(slice) = band_view.as_slice_mut() {
+                    for (pixel, &m) in slice.iter_mut().zip(mask_slice.iter()) {
+                        if m == 0 {
+                            *pixel = no_data_val;
+                        }
+                    }
+                } else {
+                    for (pixel, &m) in band_view.iter_mut().zip(mask_slice.iter()) {
+                        if m == 0 {
+                            *pixel = no_data_val;
+                        }
+                    }
+                }
+            }
+        }
+
+        Ok(result)
     }
 
     pub fn write<P: AsRef<Path>>(&self, path: P) -> Result<(), TiffError> {
@@ -149,11 +564,10 @@ impl GeoTiff {
     fn write_impl<T: GdalType + Copy + PartialEq>(
         &self,
         path: &Path,
-        fill_value: Option<T>,  // 遇到源 NoData/NaN 时，填充到像素中的值
+        fill_value: Option<T>,       // 遇到源 NoData/NaN 时，填充到像素中的值
         metadata_value: Option<f64>, // 写入 GDAL Metadata 的值 (如果 None 则不写)
         convert: impl Fn(f64) -> T,
-    ) -> Result<(), TiffError>
-    {
+    ) -> Result<(), TiffError> {
         // 实现写入逻辑
         let (bands, height, width) = self.data.dim();
 
@@ -170,7 +584,7 @@ impl GeoTiff {
 
         // 创建新文件
         let mut dataset = driver.create_with_band_type::<T, _>(
-            path,           //路径
+            path, //路径
             width as usize,
             height as usize,
             bands as usize,
@@ -194,11 +608,7 @@ impl GeoTiff {
             let map_pixel = |v: &f64| -> T {
                 let v = *v;
                 let is_nodata = if let Some(snd) = src_nodata {
-                    if snd.is_nan() {
-                        v.is_nan()
-                    } else {
-                        v == snd
-                    }
+                    if snd.is_nan() { v.is_nan() } else { v == snd }
                 } else {
                     false
                 };

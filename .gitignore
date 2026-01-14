@@ -1,2 +1,12 @@
 /target
 Cargo.lock
+
+# macOS
+.DS_Store
+
+# 个人笔记和路线图
+ROADMAP.md
+自己写的库：rstiff：高精度、类型保留的 Rust GeoTiff 处理库.md
+
+# 测试数据
+/data
